@@ -64,12 +64,6 @@ SRC_URI:append:intel-ast2600 = " \
     file://0001-Fix-ext4-block-group-descriptor-sizing.patch \
     "
 
-# CVE-2019-11690 vulnerability fix
-FILESEXTRAPATHS:prepend := "${THISDIR}/files/CVE-2019-11690:"
-SRC_URI:append:intel-ast2600 = " \
-    file://0001-lib-uuid-Fix-unseeded-PRNG-on-RANDOM_UUID-y.patch \
-    "
-
 # CVE-2019-13105 vulnerability fix
 FILESEXTRAPATHS:prepend := "${THISDIR}/files/CVE-2019-13105:"
 SRC_URI:append:intel-ast2600 = " \

@@ -30,10 +30,23 @@ SRC_URI:append:intel-ast2600 = " file://defconfig \
                                  file://0025-Enable-pass-through-on-GPIOP1-GPIOP3-free.patch \
 				 file://0026-Update-Intel-Espi-Driver-to-Latest-BKC.patch \
 				 file://0027-Fix-for-compilation-issue-in-kernel-v6.18.patch \
-                               "
+				 file://0028-intel-sync-cwf-support.patch \
+				 file://0029-hwmon-peci-dimmtemp-fix-DIMM-discovery-on-CWF.patch \
+			       "
 
 SRC_URI:append:oks-ast2600 = "  file://0027-Adding-intel-bkc-changes-for-uart-routing.patch "
 
+
+SRC_URI:append:intel-npcm845 = " file://intel-npcm845/0001-Support-Intel-peci-legacy-driver-and-intel-peci-clie.patch \
+				file://intel-npcm845/0002-add-intel-smart-driver-support.patch \
+				file://intel-npcm845/0003-Fix-for-Smart-Build-Error.patch \
+				file://intel-npcm845/0004-pmbus-changes-for-smart.patch \
+				file://intel-npcm845/0005-fix-smart-null-pointer-dereference.patch \
+				file://intel-npcm845/0006-intel-pmbus-changes.patch \
+                                file://intel-npcm845/0007-Fix-For-NM-Sensor-Threshold-Missing-in-arbel.patch \
+                                file://intel-npcm845/0008-fix-for-peci-hwmon-driver-build-failure.patch \
+                                file://intel-npcm845/0010-hwmon-pmbus-add-PMBUS_PROBE_NEEDS_DELAY-for-solum_chip.patch \
+			       "
 
 SRC_URI += "${@bb.utils.contains('EXTRA_IMAGE_FEATURES', 'allow-root-login', 'file://debug.cfg ', '', d)}"
 

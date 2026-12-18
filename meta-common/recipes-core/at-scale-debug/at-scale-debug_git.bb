@@ -12,10 +12,8 @@ DEPENDS = "sdbusplus openssl libpam libgpiod safec"
 
 do_configure[depends] += "virtual/kernel:do_shared_workdir"
 
-SRC_URI:bhs-features = "git://git.ami.com/core/ami-bmc/one-tree/intel/firmware.bmc.openbmc.applications.at-scale-debug.git;protocol=ssh;branch=main"
-SRC_URI:oks-features = "git://git.ami.com/core/ami-bmc/one-tree/intel/firmware.bmc.openbmc.applications.at-scale-debug.git;protocol=ssh;branch=main"
-SRCREV:bhs-features = "79def54862a26bedbbb340f72e8dca050bc91c3f"
-SRCREV:oks-features = "3dc10956b1769aa64ce63341a9f62ba7c46204a0"
+SRC_URI = "git://git.ami.com/core/ami-bmc/one-tree/intel/firmware.bmc.openbmc.applications.at-scale-debug.git;protocol=ssh;branch=main"
+SRCREV = "fad2b919675c38a937bc80f083713b4b9e947897"
 
 inherit useradd
 
@@ -39,16 +37,16 @@ CFLAGS:append = " -ffile-prefix-map=${STAGING_KERNEL_DIR}=${TARGET_DBGSRC_DIR}/k
 
 # Copying the depricated header from kernel as a temporary fix to resolve build breaks.
 # It should be removed later after fixing the header dependency in this repository.
-SRC_URI:bhs-features += "file://asm/rwonce.h"
-SRC_URI:oks-features += "file://asm/rwonce.h"
+SRC_URI:append:bhs-features = " file://asm/rwonce.h"
+SRC_URI:append:oks-features = " file://asm/rwonce.h"
 do_configure:prepend() {
     cp -r ${UNPACKDIR}/asm ${S}/asm
 }
 CFLAGS:append = " -I ${S}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
-SRC_URI:bhs-features += "file://CtlASD.sh"
-SRC_URI:oks-features += "file://CtlASD.sh"
+SRC_URI:append:bhs-features = " file://CtlASD.sh"
+SRC_URI:append:oks-features = " file://CtlASD.sh"
 
 localdir = "/usr/local"
 mybindir = "${localdir}/bin"

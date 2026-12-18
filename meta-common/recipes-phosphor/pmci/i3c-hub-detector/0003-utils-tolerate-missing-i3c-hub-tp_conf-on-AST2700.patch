@@ -13,23 +13,23 @@ Upstream-Status: Pending [applied downstream for the intel-ast2700
 MACHINE only; upstream should support the mipi-i3c-hci sysfs layout]
 Signed-off-by: Arjun C R <arjuncr@ami.com>
 ---
- utils.cpp | 5 +++++
- 1 file changed, 5 insertions(+)
+ utils.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/utils.cpp b/utils.cpp
 --- a/utils.cpp
 +++ b/utils.cpp
-@@ -342,6 +342,11 @@
+@@ -340,4 +340,10 @@
  std::string readTargetPortConfig(const std::filesystem::path& devicePath)
  {
-     auto tpConfigPath = devicePath / "tp_conf";
+-    return readFile(devicePath / "tp_conf");
++    auto tpConfigPath = devicePath / "tp_conf";
 +    if (!std::filesystem::exists(tpConfigPath))
 +    {
 +        // AST2700's i3c-hub sysfs does not expose "tp_conf".
 +        return "";
 +    }
-     std::string tpConfig = readFile(tpConfigPath);
-     return tpConfig;
++    return readFile(tpConfigPath);
  }
 -- 
 2.34.1

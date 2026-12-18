@@ -5,6 +5,8 @@
 # New image types based on DTS partition information
 #
 
+inherit dynamic-flash-layout
+
 # Image composition
 FLASH_FULL_IMAGE ?= "fitImage-rootfs-${MACHINE}.bin"
 
@@ -122,6 +124,10 @@ python() {
         [str(int(x/1024)) for x in DTB_FULL_FIT_IMAGE_OFFSETS]
         )
     )
+
+    # A dynamic flash layout YAML owns the image size (flash-layout-vars).
+    if d.getVar('FLASH_LAYOUT_IMAGE_SIZE'):
+        d.setVar('FLASH_SIZE', d.getVar('FLASH_LAYOUT_IMAGE_SIZE'))
 }
 
 mk_nor_image() {
@@ -131,7 +137,8 @@ mk_nor_image() {
                 | tr '\000' '\377' > $image_dst
 }
 
-do_generate_auto() {
+# Pre-YAML packer, used only when the machine has no conf/flash-layout YAML.
+do_generate_auto_legacy() {
     bbdebug 1 "do_generate_auto IMAGE_TYPES=${IMAGE_TYPES} size=${FLASH_SIZE}KB (${DEPLOY_DIR_IMAGE}/${IMAGE_NAME}.auto.mtd)"
     # Assemble the flash image
     mk_nor_image ${IMGDEPLOYDIR}/${IMAGE_NAME}.auto.mtd ${FLASH_SIZE}
@@ -191,11 +198,101 @@ do_generate_auto() {
             of=${IMGDEPLOYDIR}/${IMAGE_NAME}.auto.mtd
     done
 
+    do_mk_auto_links
+}
+
+do_mk_auto_links() {
     ln ${IMGDEPLOYDIR}/${IMAGE_NAME}.auto.mtd \
         ${DEPLOY_DIR_IMAGE}/${IMAGE_NAME}.auto.mtd
     ln -sf ${IMAGE_NAME}.auto.mtd ${DEPLOY_DIR_IMAGE}/image-mtd
     ln -sf ${IMAGE_NAME}.auto.mtd ${DEPLOY_DIR_IMAGE}/OBMC-${@ do_get_version(d)}.ROM
 }
+
+# Every FLASH_PARTITION_LIST entry (from the YAML) that has a 'binary', as
+# (name, offset_kb, size_kb, [(path, offset_within_partition_kb), ...]),
+# after checking it lies inside FLASH_SIZE and its contents fit size_kb.
+def flash_auto_partitions(d):
+    deploy_dir = d.getVar('DEPLOY_DIR_IMAGE')
+    flash_size_kb = int(d.getVar('FLASH_SIZE'))
+    alert = int(d.getVar('IMAGE_ALERT_SIZE') or 0)
+
+    def resolve(name):
+        path = os.path.realpath(os.path.join(deploy_dir, name))
+        if not os.path.exists(path):
+            bb.fatal("dynamic-flash-layout: partition binary '%s' not found in DEPLOY_DIR_IMAGE" % name)
+        return path
+
+    packed = []
+    for name in (d.getVar('FLASH_PARTITION_LIST') or '').split():
+        varname = name.upper().replace('-', '_')
+        binary = d.getVar('FLASH_%s_BINARY' % varname)
+        if not binary:
+            continue
+
+        offset_kb = int(d.getVar('FLASH_%s_OFFSET' % varname))
+        size_kb = int(d.getVar('FLASH_%s_SIZE' % varname))
+        if offset_kb + size_kb > flash_size_kb:
+            bb.fatal("dynamic-flash-layout: partition '%s' (%d KB @ %d KB) lies outside FLASH_SIZE (%d KB)" %
+                     (name, size_kb, offset_kb, flash_size_kb))
+
+        srcs = [(resolve(binary), 0)]
+        # Same as the legacy packer: SPL first, u-boot after a FLASH_UBOOT_SPL_SIZE window.
+        if name == 'u-boot' and d.getVar('SPL_BINARY'):
+            spl_kb = int(d.getVar('FLASH_UBOOT_SPL_SIZE') or 64)
+            spl = resolve('%s.%s' % (d.getVar('FLASH_UBOOT_SPL_IMAGE'), d.getVar('UBOOT_SUFFIX')))
+            if os.path.getsize(spl) > spl_kb * 1024:
+                bb.fatal("dynamic-flash-layout: %s is %d bytes too large for the %d KB SPL window" %
+                         (spl, os.path.getsize(spl) - spl_kb * 1024, spl_kb))
+            srcs = [(spl, 0), (srcs[0][0], spl_kb)]
+
+        used = max(rel_kb * 1024 + os.path.getsize(path) for path, rel_kb in srcs)
+        maxsize = size_kb * 1024
+        if used > maxsize:
+            bb.fatal("dynamic-flash-layout: partition '%s' contents (%s) are %d bytes too large (size=%d, max=%d)" %
+                     (name, ' + '.join(p for p, _ in srcs), used - maxsize, used, maxsize))
+        if maxsize - used < alert:
+            bb.warn("dynamic-flash-layout: partition '%s' free space %d bytes is less than the threshold %d bytes" %
+                    (name, maxsize - used, alert))
+        packed.append((name, offset_kb, size_kb, srcs))
+
+    if not packed:
+        bb.fatal("dynamic-flash-layout: no FLASH_PARTITION_LIST entry has a 'binary'; refusing to build a blank flash image")
+    return packed
+
+python do_generate_auto() {
+    import subprocess
+
+    if not (d.getVar('FLASH_PARTITION_LIST') or '').split():
+        bb.build.exec_func('do_generate_auto_legacy', d)
+        return
+
+    flash_size_kb = int(d.getVar('FLASH_SIZE'))
+    nor_image = os.path.join(d.getVar('IMGDEPLOYDIR'), '%s.auto.mtd' % d.getVar('IMAGE_NAME'))
+    erased = b'\xff' * 1024
+    with open(nor_image, 'wb') as f:
+        for _ in range(flash_size_kb):
+            f.write(erased)
+
+    def dd(src, dst, seek_kb):
+        subprocess.check_call(['dd', 'bs=1k', 'conv=notrunc', 'seek=%d' % seek_kb,
+                               'if=%s' % src, 'of=%s' % dst])
+
+    for name, offset_kb, size_kb, srcs in flash_auto_partitions(d):
+        for path, rel_kb in srcs:
+            dd(path, nor_image, offset_kb + rel_kb)
+        # Keep the SPL+u-boot composite (image_dst) that update tarballs ship.
+        if name == 'u-boot' and len(srcs) > 1:
+            uboot_dst = os.path.join(d.getVar('DEPLOY_DIR_IMAGE'), d.getVar('image_dst'))
+            for path, rel_kb in srcs:
+                dd(path, uboot_dst, rel_kb)
+
+    bb.build.exec_func('do_mk_auto_links', d)
+
+    flash_map = flash_layout_render_map(d)
+    if flash_map:
+        bb.plain(flash_map)
+}
+do_generate_auto[vardeps] += "do_generate_auto_legacy do_mk_auto_links"
 do_generate_auto[dirs] = "${S}/auto"
 do_generate_auto[depends] += " \
         ${PN}:do_image_${@d.getVar('IMAGE_BASETYPE', True).replace('-', '_')} \
@@ -240,10 +337,31 @@ python clean_deploy_auto_image() {
         bb.note("Removed %s" % dst)
 }
 
+# Fails fast, before do_generate_auto, if any YAML partition binary is missing,
+# outside FLASH_SIZE, or larger than its size_kb window.
+python do_validate_flash_auto_binaries() {
+    layout_file, layout_path = flash_layout_find(d)
+    if not layout_path:
+        bb.note("dynamic-flash-layout: '%s' not found on BBPATH, skipping" % layout_file)
+        return
+
+    for name, offset_kb, size_kb, srcs in flash_auto_partitions(d):
+        bb.plain("dynamic-flash-layout: %s fits partition '%s' (%d KB @ 0x%x)" %
+                 (' + '.join(os.path.basename(p) for p, _ in srcs), name, size_kb, offset_kb * 1024))
+}
+
 python() {
     types = d.getVar('IMAGE_FSTYPES', True).split()
 
     if 'mtd-auto' in types:
+        bb.build.addtask(
+                'do_validate_flash_auto_binaries',
+                'do_generate_auto',
+                'do_validate_flash_layout do_image_complete do_image_fitimage_rootfs', d)
+        d.setVarFlag('do_validate_flash_auto_binaries', 'nostamp', '1')
+        # setVarFlag (not append): this block can run more than once per parse.
+        d.setVarFlag('do_validate_flash_auto_binaries', 'depends',
+                     'virtual/kernel:do_deploy u-boot:do_deploy')
         bb.build.addtask(# task, depends_on_task, task_depends_on, d )
                 'do_generate_auto',
                 'do_build',

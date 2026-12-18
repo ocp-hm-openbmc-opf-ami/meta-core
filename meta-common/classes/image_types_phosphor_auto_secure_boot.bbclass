@@ -40,6 +40,10 @@ python() {
         [str(int(x/1024)) for x in DTB_FULL_FIT_IMAGE_OFFSETS]
         )
     )
+
+    # A dynamic flash layout YAML owns the image size (flash-layout-vars).
+    if d.getVar('FLASH_LAYOUT_IMAGE_SIZE'):
+        d.setVar('FLASH_SIZE', d.getVar('FLASH_LAYOUT_IMAGE_SIZE'))
 }
 
 mk_nor_image() {

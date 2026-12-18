@@ -1,19 +1,24 @@
-From 3f168fc8e9e868232a7cd00ad8096f8dde8d0b0d Mon Sep 17 00:00:00 2001
-From: hmudun1x <hemanthx.kumar.mudunuri@intel.com>
-Date: Thu, 23 Jun 2022 01:33:25 -0700
-Subject: [PATCH] Adding the ACPI agent support to Mdrv2 OEM commands
+From 3347a9c53942cc98e0d10bbf1cc84ae4d0c3e8af Mon Sep 17 00:00:00 2001
+From: sujithm <sujithm@ami.com>
+Date: Mon, 7 Dec 2026 15:18:32 +0530
+Subject: [PATCH 7/7] Adding-the-ACPI-agent-support-to-Mdrv2-OEM-commands
 
-Upstream-Status: Inappropriate [Intel specific change]
 ---
- include/smbiosmdrv2.hpp        |   2 +
- include/smbiosmdrv2handler.hpp | 153 +++++++---
- src/smbiosmdrv2handler.cpp     | 530 +++++++++++++++++++++++----------
- 3 files changed, 479 insertions(+), 206 deletions(-)
+ include/smbiosmdrv2.hpp        |   4 +-
+ include/smbiosmdrv2handler.hpp | 156 +++++++---
+ src/smbiosmdrv2handler.cpp     | 536 +++++++++++++++++++++++----------
+ 3 files changed, 488 insertions(+), 208 deletions(-)
 
 diff --git a/include/smbiosmdrv2.hpp b/include/smbiosmdrv2.hpp
-index 9736ee8..e1ec33c 100644
+index 9736ee8..ffa9d57 100644
 --- a/include/smbiosmdrv2.hpp
 +++ b/include/smbiosmdrv2.hpp
+@@ -1,4 +1,4 @@
+-/*
++        /*
+ // Copyright (c) 2018 Intel Corporation
+ //
+ // Licensed under the Apache License, Version 2.0 (the "License");
 @@ -20,8 +20,10 @@
  #include <oemcommands.hpp>
  
@@ -26,7 +31,7 @@ index 9736ee8..e1ec33c 100644
  
  struct DataIdStruct
 diff --git a/include/smbiosmdrv2handler.hpp b/include/smbiosmdrv2handler.hpp
-index 7fd6f55..37b9f82 100644
+index bcd18c9..ae0b05a 100644
 --- a/include/smbiosmdrv2handler.hpp
 +++ b/include/smbiosmdrv2handler.hpp
 @@ -24,13 +24,18 @@
@@ -104,14 +109,12 @@ index 7fd6f55..37b9f82 100644
  };
  
  // Three members include dataSetSize, dataVersion and timestamp
-@@ -259,61 +259,106 @@ class MDRV2
-             std::make_unique<sdbusplus::Timer>([&](void) { timeoutHandler(); });
+@@ -260,61 +281,106 @@ class MDRV2
      }
-
--    int agentLookup(const uint16_t& agentId);
+ 
+     int agentLookup(const uint16_t& agentId);
 -    int findLockHandle(const uint16_t& lockHandle);
 -    int syncDirCommonData(uint8_t idIndex, uint32_t size,
-+    int agentLookup(const uint16_t& agentId);
 +    int findLockHandle(int agentIndex, const uint16_t& lockHandle);
 +    int syncDirCommonData(int agentIndex, uint8_t idIndex, uint32_t size,
                            const std::string& service);
@@ -135,39 +138,40 @@ index 7fd6f55..37b9f82 100644
                                 ipmi::DbusVariant& value,
                                 const std::string& service);
 -
--    Mdr2DirStruct smbiosDir{smbiosAgentVersion,
--                            1,
--                            1,
--                            1,
--                            0,
--                            0,
--                            {40,
--                             41,
--                             42,
--                             43,
--                             44,
--                             45,
--                             46,
--                             47,
--                             48,
--                             49,
--                             50,
--                             51,
--                             52,
--                             53,
--                             54,
--                             0x42,
--                             0,
--                             smbiosTableStorageSize,
--                             smbiosTableVersion,
--                             smbiosTableTimestamp,
--                             MDR2SMBIOSStatusEnum::mdr2Init,
--                             MDR2DirLockEnum::mdr2DirUnlock,
--                             0,
--                             smbiosSMMemoryOffset,
--                             smbiosSMMemorySize,
--                             smbiosTableStorageSize,
--                             smbiosTableStorage}};
+-    Mdr2DirStruct smbiosDir{
+-        smbiosAgentVersion,
+-        1,
+-        1,
+-        1,
+-        0,
+-        0,
+-        {40,
+-         41,
+-         42,
+-         43,
+-         44,
+-         45,
+-         46,
+-         47,
+-         48,
+-         49,
+-         50,
+-         51,
+-         52,
+-         53,
+-         54,
+-         0x42,
+-         0,
+-         smbiosTableStorageSize,
+-         smbiosTableVersion,
+-         smbiosTableTimestamp,
+-         MDR2SMBIOSStatusEnum::mdr2Init,
+-         MDR2DirLockEnum::mdr2DirUnlock,
+-         0,
+-         smbiosSMMemoryOffset,
+-         smbiosSMMemorySize,
+-         smbiosTableStorageSize,
+-         smbiosTableStorage}};
 +    Mdr2DirStruct mdrv2Dir[maxAgentID]{{acpiAgentVersion,
 +                                        1,
 +                                        1,
@@ -246,15 +250,16 @@ index 7fd6f55..37b9f82 100644
 +                                        const_cast<char*>(smbiosMdrv2Path)}};
      std::unique_ptr<SharedMemoryArea> area;
      std::unique_ptr<sdbusplus::Timer> timer;
-
+ 
    private:
      uint8_t lockIndex = 0;
++    int lockAgentIndex = 0;
      uint8_t smbiosTableStorage[smbiosTableStorageSize];
 +    uint8_t acpiTableStorage[acpiTableStorageSize];
 +    int currentAgentIndex = 0;
  };
 diff --git a/src/smbiosmdrv2handler.cpp b/src/smbiosmdrv2handler.cpp
-index d3c862e..e2b08ad 100644
+index 0dee364..9c2b088 100644
 --- a/src/smbiosmdrv2handler.cpp
 +++ b/src/smbiosmdrv2handler.cpp
 @@ -31,6 +31,7 @@
@@ -265,11 +270,8 @@ index d3c862e..e2b08ad 100644
  #include <fstream>
  #include <string>
  #include <vector>
-@@ -48,13 +49,19 @@ int MDRV2::agentLookup(const uint16_t& agentId)
- 
-     if (lastAgentId == agentId)
+@@ -50,11 +51,16 @@ int MDRV2::agentLookup(const uint16_t& agentId)
      {
-+        currentAgentIndex = lastAgentIndex;
          return lastAgentIndex;
      }
 -
@@ -286,7 +288,7 @@ index d3c862e..e2b08ad 100644
  
      return agentIndex;
  }
-@@ -64,9 +71,10 @@ int MDRV2::sdplusMdrv2GetProperty(const std::string& name,
+@@ -64,9 +70,10 @@ int MDRV2::sdplusMdrv2GetProperty(const std::string& name,
                                    const std::string& service)
  {
      std::shared_ptr<sdbusplus::asio::connection> bus = getSdBus();
@@ -300,7 +302,7 @@ index d3c862e..e2b08ad 100644
  
      sdbusplus::message_t reply = bus->call(method);
  
-@@ -86,14 +94,15 @@ int MDRV2::sdplusMdrv2GetProperty(const std::string& name,
+@@ -86,14 +93,15 @@ int MDRV2::sdplusMdrv2GetProperty(const std::string& name,
      return 0;
  }
  
@@ -320,7 +322,7 @@ index d3c862e..e2b08ad 100644
      method.append(idIndex, size);
  
      try
-@@ -115,9 +124,9 @@ int MDRV2::syncDirCommonData(uint8_t idIndex, uint32_t size,
+@@ -115,9 +123,9 @@ int MDRV2::syncDirCommonData(uint8_t idIndex, uint32_t size,
              "Error sync dir common data - data length invalid");
          return -1;
      }
@@ -333,7 +335,7 @@ index d3c862e..e2b08ad 100644
  
      return 0;
  }
-@@ -136,7 +145,8 @@ int MDRV2::findDataId(const uint8_t* dataInfo, const size_t& len,
+@@ -136,7 +144,8 @@ int MDRV2::findDataId(const uint8_t* dataInfo, const size_t& len,
  
      std::shared_ptr<sdbusplus::asio::connection> bus = getSdBus();
      sdbusplus::message_t method = bus->new_method_call(
@@ -343,7 +345,7 @@ index d3c862e..e2b08ad 100644
      std::vector<uint8_t> info;
      info.resize(len);
      std::copy(dataInfo, dataInfo + len, info.data());
-@@ -153,7 +163,8 @@ int MDRV2::findDataId(const uint8_t* dataInfo, const size_t& len,
+@@ -153,7 +162,8 @@ int MDRV2::findDataId(const uint8_t* dataInfo, const size_t& len,
              "Error find id index",
              phosphor::logging::entry("ERROR=%s", e.what()),
              phosphor::logging::entry("SERVICE=%s", service.c_str()),
@@ -353,7 +355,7 @@ index d3c862e..e2b08ad 100644
          return -1;
      }
  
-@@ -177,13 +188,13 @@ uint16_t MDRV2::getSessionHandle(Mdr2DirStruct* dir)
+@@ -177,13 +187,13 @@ uint16_t MDRV2::getSessionHandle(Mdr2DirStruct* dir)
      return dir->sessionHandle;
  }
  
@@ -370,7 +372,7 @@ index d3c862e..e2b08ad 100644
          {
              return index;
          }
-@@ -192,13 +203,14 @@ int MDRV2::findLockHandle(const uint16_t& lockHandle)
+@@ -192,13 +202,14 @@ int MDRV2::findLockHandle(const uint16_t& lockHandle)
      return idIndex;
  }
  
@@ -387,7 +389,7 @@ index d3c862e..e2b08ad 100644
      {
          return true;
      }
-@@ -252,13 +264,13 @@ ipmi::RspType<uint8_t, uint8_t, uint8_t, uint8_t, uint8_t>
+@@ -252,13 +263,13 @@ ipmi::RspType<uint8_t, uint8_t, uint8_t, uint8_t, uint8_t> mdr2AgentStatus(
  
      constexpr uint8_t mdrVersion = mdr2Version;
      constexpr uint8_t agentVersion = smbiosAgentVersion;
@@ -405,7 +407,7 @@ index d3c862e..e2b08ad 100644
          dataRequest =
              static_cast<uint8_t>(DirDataRequestEnum::dirDataRequested);
      }
-@@ -282,7 +294,6 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
+@@ -282,7 +293,6 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
                                                 uint8_t dirIndex)
  {
      std::shared_ptr<sdbusplus::asio::connection> bus = getSdBus();
@@ -413,7 +415,7 @@ index d3c862e..e2b08ad 100644
  
      if (mdrv2 == nullptr)
      {
-@@ -298,6 +309,18 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
+@@ -298,6 +308,18 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
      }
  
      ipmi::DbusVariant value = static_cast<uint8_t>(0);
@@ -432,7 +434,7 @@ index d3c862e..e2b08ad 100644
      if (0 != mdrv2->sdplusMdrv2GetProperty("DirectoryEntries", value, service))
      {
          phosphor::logging::log<phosphor::logging::level::ERR>(
-@@ -317,7 +340,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
+@@ -317,7 +339,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
      }
  
      sdbusplus::message_t method = bus->new_method_call(
@@ -442,7 +444,7 @@ index d3c862e..e2b08ad 100644
  
      method.append(dirIndex);
  
-@@ -332,7 +356,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
+@@ -332,7 +355,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDir(uint16_t agentId,
          phosphor::logging::log<phosphor::logging::level::ERR>(
              "Error get dir", phosphor::logging::entry("ERROR=%s", e.what()),
              phosphor::logging::entry("SERVICE=%s", service.c_str()),
@@ -452,7 +454,7 @@ index d3c862e..e2b08ad 100644
          return ipmi::responseResponseError();
      }
  
-@@ -381,7 +406,6 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
+@@ -381,7 +405,6 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
      }
  
      std::shared_ptr<sdbusplus::asio::connection> bus = getSdBus();
@@ -460,7 +462,7 @@ index d3c862e..e2b08ad 100644
  
      if (mdrv2 == nullptr)
      {
-@@ -395,6 +419,18 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
+@@ -395,6 +418,18 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
              "Unknown agent id", phosphor::logging::entry("ID=%x", agentId));
          return ipmi::responseParmOutOfRange();
      }
@@ -479,7 +481,7 @@ index d3c862e..e2b08ad 100644
  
      if ((dirIndex + returnedEntries) > maxDirEntries)
      {
-@@ -404,7 +440,8 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
+@@ -404,7 +439,8 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
      }
  
      sdbusplus::message_t method = bus->new_method_call(
@@ -489,7 +491,7 @@ index d3c862e..e2b08ad 100644
      method.append(dirVersion, dirIndex, returnedEntries, remainingEntries,
                    dataInfo);
  
-@@ -419,7 +456,8 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
+@@ -419,7 +455,8 @@ ipmi::RspType<bool> mdr2SendDir(uint16_t agentId, uint8_t dirVersion,
          phosphor::logging::log<phosphor::logging::level::ERR>(
              "Error send dir", phosphor::logging::entry("ERROR=%s", e.what()),
              phosphor::logging::entry("SERVICE=%s", service.c_str()),
@@ -499,7 +501,7 @@ index d3c862e..e2b08ad 100644
          return ipmi::responseResponseError();
      }
  
-@@ -445,7 +483,6 @@ ipmi::RspType<std::vector<uint8_t>>
+@@ -445,7 +482,6 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDataInfo(
      }
  
      std::shared_ptr<sdbusplus::asio::connection> bus = getSdBus();
@@ -507,7 +509,7 @@ index d3c862e..e2b08ad 100644
  
      if (mdrv2 == nullptr)
      {
-@@ -460,6 +497,18 @@ ipmi::RspType<std::vector<uint8_t>>
+@@ -460,6 +496,18 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDataInfo(
          return ipmi::responseParmOutOfRange();
      }
  
@@ -526,7 +528,7 @@ index d3c862e..e2b08ad 100644
      int idIndex = mdrv2->findDataId(dataInfo.data(), dataInfo.size(), service);
  
      if ((idIndex < 0) || (idIndex >= maxDirEntries))
-@@ -470,7 +519,8 @@ ipmi::RspType<std::vector<uint8_t>>
+@@ -470,7 +518,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDataInfo(
      }
  
      sdbusplus::message_t method = bus->new_method_call(
@@ -536,7 +538,7 @@ index d3c862e..e2b08ad 100644
  
      method.append(static_cast<uint8_t>(idIndex));
  
-@@ -486,7 +536,8 @@ ipmi::RspType<std::vector<uint8_t>>
+@@ -486,7 +535,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDataInfo(
              "Error get data info",
              phosphor::logging::entry("ERROR=%s", e.what()),
              phosphor::logging::entry("SERVICE=%s", service.c_str()),
@@ -546,7 +548,7 @@ index d3c862e..e2b08ad 100644
          return ipmi::responseResponseError();
      }
  
-@@ -509,7 +560,6 @@ ipmi::RspType<std::vector<uint8_t>>
+@@ -509,7 +559,6 @@ ipmi::RspType<std::vector<uint8_t>> mdr2GetDataInfo(
  ipmi::RspType<std::vector<uint8_t>> mdr2DataInfoOffer(uint16_t agentId)
  {
      std::shared_ptr<sdbusplus::asio::connection> bus = getSdBus();
@@ -554,7 +556,7 @@ index d3c862e..e2b08ad 100644
  
      if (mdrv2 == nullptr)
      {
-@@ -524,10 +574,24 @@ ipmi::RspType<std::vector<uint8_t>> mdr2DataInfoOffer(uint16_t agentId)
+@@ -524,10 +573,24 @@ ipmi::RspType<std::vector<uint8_t>> mdr2DataInfoOffer(uint16_t agentId)
          return ipmi::responseParmOutOfRange();
      }
  
@@ -581,7 +583,7 @@ index d3c862e..e2b08ad 100644
      try
      {
          sdbusplus::message_t reply = bus->call(method);
-@@ -539,7 +603,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2DataInfoOffer(uint16_t agentId)
+@@ -539,7 +602,8 @@ ipmi::RspType<std::vector<uint8_t>> mdr2DataInfoOffer(uint16_t agentId)
              "Error send data info offer",
              phosphor::logging::entry("ERROR=%s", e.what()),
              phosphor::logging::entry("SERVICE=%s", service.c_str()),
@@ -591,7 +593,7 @@ index d3c862e..e2b08ad 100644
          return ipmi::responseResponseError();
      }
  
-@@ -570,16 +635,6 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
+@@ -570,16 +634,6 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
                                       uint8_t validFlag, uint32_t dataLength,
                                       uint32_t dataVersion, uint32_t timeStamp)
  {
@@ -608,7 +610,7 @@ index d3c862e..e2b08ad 100644
      if (mdrv2 == nullptr)
      {
          mdrv2 = std::make_unique<MDRV2>();
-@@ -592,7 +647,25 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
+@@ -592,7 +646,25 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
              "Unknown agent id", phosphor::logging::entry("ID=%x", agentId));
          return ipmi::responseParmOutOfRange();
      }
@@ -634,7 +636,7 @@ index d3c862e..e2b08ad 100644
      int idIndex = mdrv2->findDataId(dataInfo.data(), dataInfo.size(), service);
  
      if ((idIndex < 0) || (idIndex >= maxDirEntries))
-@@ -603,12 +676,12 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
+@@ -603,12 +675,12 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
      }
  
      sdbusplus::message_t method = bus->new_method_call(
@@ -649,7 +651,7 @@ index d3c862e..e2b08ad 100644
      try
      {
          sdbusplus::message_t reply = bus->call(method);
-@@ -620,7 +693,8 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
+@@ -620,7 +692,8 @@ ipmi::RspType<bool> mdr2SendDataInfo(uint16_t agentId,
              "Error send data info",
              phosphor::logging::entry("ERROR=%s", e.what()),
              phosphor::logging::entry("SERVICE=%s", service.c_str()),
@@ -659,7 +661,7 @@ index d3c862e..e2b08ad 100644
          return ipmi::responseResponseError();
      }
  
-@@ -659,8 +733,7 @@ ipmi::RspType<uint32_t,            // xferLength
+@@ -659,8 +732,7 @@ ipmi::RspType<uint32_t,            // xferLength
              "Unknown agent id", phosphor::logging::entry("ID=%x", agentId));
          return ipmi::responseParmOutOfRange();
      }
@@ -669,7 +671,7 @@ index d3c862e..e2b08ad 100644
  
      if ((idIndex < 0) || (idIndex >= maxDirEntries))
      {
-@@ -669,25 +742,28 @@ ipmi::RspType<uint32_t,            // xferLength
+@@ -669,25 +741,28 @@ ipmi::RspType<uint32_t,            // xferLength
          return ipmi::responseParmOutOfRange();
      }
  
@@ -704,7 +706,7 @@ index d3c862e..e2b08ad 100644
      }
  
      uint32_t respXferLength = outSize;
-@@ -700,8 +776,8 @@ ipmi::RspType<uint32_t,            // xferLength
+@@ -700,8 +775,8 @@ ipmi::RspType<uint32_t,            // xferLength
      }
  
      if ((xferOffset + outSize) >
@@ -715,7 +717,7 @@ index d3c862e..e2b08ad 100644
      {
          phosphor::logging::log<phosphor::logging::level::ERR>(
              "Input data to calculate checksum is out of range");
-@@ -709,7 +785,8 @@ ipmi::RspType<uint32_t,            // xferLength
+@@ -709,7 +784,8 @@ ipmi::RspType<uint32_t,            // xferLength
      }
  
      uint32_t u32Checksum = mdrv2->calcChecksum32(
@@ -725,7 +727,7 @@ index d3c862e..e2b08ad 100644
      if (u32Checksum == invalidChecksum)
      {
          phosphor::logging::log<phosphor::logging::level::ERR>(
-@@ -718,8 +795,9 @@ ipmi::RspType<uint32_t,            // xferLength
+@@ -718,8 +794,9 @@ ipmi::RspType<uint32_t,            // xferLength
      }
      std::vector<uint8_t> data(outSize);
  
@@ -737,7 +739,7 @@ index d3c862e..e2b08ad 100644
                data.begin());
  
      return ipmi::responseSuccess(respXferLength, u32Checksum, data);
-@@ -750,8 +828,7 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
+@@ -750,8 +827,7 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
              "Unknown agent id", phosphor::logging::entry("ID=%x", agentId));
          return ipmi::responseParmOutOfRange();
      }
@@ -747,7 +749,7 @@ index d3c862e..e2b08ad 100644
  
      if ((idIndex < 0) || (idIndex >= maxDirEntries))
      {
-@@ -760,7 +837,7 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
+@@ -760,7 +836,7 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
          return ipmi::responseParmOutOfRange();
      }
  
@@ -756,7 +758,7 @@ index d3c862e..e2b08ad 100644
      {
          if (xferOffset > UINT_MAX - xferLength)
          {
-@@ -769,24 +846,24 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
+@@ -769,16 +845,16 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
              return ipmi::responseParmOutOfRange();
          }
          if (((xferOffset + xferLength) >
@@ -776,17 +778,16 @@ index d3c862e..e2b08ad 100644
              UINT_MAX - xferOffset)
          {
              phosphor::logging::log<phosphor::logging::level::ERR>(
-                 "Offset is out of range");
+@@ -786,7 +862,7 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
              return ipmi::responseParmOutOfRange();
          }
--        uint8_t* destAddr = mdrv2->smbiosDir.dir[idIndex].dataStorage +
--                            xferOffset;
-+        uint8_t* destAddr =
+         uint8_t* destAddr =
+-            mdrv2->smbiosDir.dir[idIndex].dataStorage + xferOffset;
 +            mdrv2->mdrv2Dir[agentIndex].dir[idIndex].dataStorage + xferOffset;
          uint8_t* sourceAddr = reinterpret_cast<uint8_t*>(mdrv2->area->vPtr);
          uint32_t calcChecksum = mdrv2->calcChecksum32(sourceAddr, xferLength);
          if (calcChecksum != checksum)
-@@ -816,10 +893,12 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
+@@ -816,10 +892,12 @@ ipmi::RspType<> mdr2SendDataBlock(uint16_t agentId, uint16_t lockHandle,
      return ipmi::responseSuccess();
  }
  
@@ -802,7 +803,7 @@ index d3c862e..e2b08ad 100644
      if (!smbiosFile.good())
      {
          phosphor::logging::log<phosphor::logging::level::ERR>(
-@@ -876,27 +955,30 @@ void SharedMemoryArea::Initialize(uint32_t addr, uint32_t areaSize)
+@@ -876,27 +954,30 @@ void SharedMemoryArea::Initialize(uint32_t addr, uint32_t areaSize)
      physicalAddr = addr;
  }
  
@@ -840,7 +841,7 @@ index d3c862e..e2b08ad 100644
              ret = true;
              break;
  
-@@ -907,8 +989,8 @@ bool MDRV2::smbiosUnlock(uint8_t index)
+@@ -907,8 +988,8 @@ bool MDRV2::smbiosUnlock(uint8_t index)
      return ret;
  }
  
@@ -851,7 +852,7 @@ index d3c862e..e2b08ad 100644
  {
      bool ret = false;
  
-@@ -918,54 +1000,61 @@ bool MDRV2::smbiosTryLock(uint8_t flag, uint8_t index, uint16_t* session,
+@@ -918,54 +999,64 @@ bool MDRV2::smbiosTryLock(uint8_t flag, uint8_t index, uint16_t* session,
      }
      std::chrono::microseconds usec(timeout * sysClock);
  
@@ -868,6 +869,7 @@ index d3c862e..e2b08ad 100644
 +                    MDR2DirLockEnum::mdr2DirLock;
                  timer->start(usec);
                  lockIndex = index;
++                lockAgentIndex = agentIndex;
  
 -                *session = getSessionHandle(&smbiosDir);
 -                smbiosDir.dir[index].lockHandle = *session;
@@ -887,6 +889,7 @@ index d3c862e..e2b08ad 100644
 +                    MDR2DirLockEnum::mdr2DirUnlock;
                  timer->start(usec);
                  lockIndex = index;
++                lockAgentIndex = agentIndex;
  
 -                *session = getSessionHandle(&smbiosDir);
 -                smbiosDir.dir[index].lockHandle = *session;
@@ -920,6 +923,7 @@ index d3c862e..e2b08ad 100644
  
                  timer->start(usec);
                  lockIndex = index;
++                lockAgentIndex = agentIndex;
  
 -                *session = getSessionHandle(&smbiosDir);
 -                smbiosDir.dir[index].lockHandle = *session;
@@ -928,16 +932,22 @@ index d3c862e..e2b08ad 100644
                  ret = true;
              }
              break;
-@@ -978,7 +1067,7 @@ bool MDRV2::smbiosTryLock(uint8_t flag, uint8_t index, uint16_t* session,
+@@ -978,7 +1069,13 @@ bool MDRV2::smbiosTryLock(uint8_t flag, uint8_t index, uint16_t* session,
  
  void MDRV2::timeoutHandler()
  {
 -    smbiosUnlock(lockIndex);
-+    smbiosUnlock(currentAgentIndex, lockIndex);
++    // Unlock the agent that owns the lock; currentAgentIndex may have been
++    // changed by later commands for other (or invalid) agents.
++    if ((lockAgentIndex >= 0) && (lockAgentIndex < maxAgentID) &&
++        (lockIndex < maxDirEntries))
++    {
++        smbiosUnlock(lockAgentIndex, lockIndex);
++    }
      mdrv2->area.reset(nullptr);
  }
  
-@@ -1015,30 +1104,71 @@ ipmi::RspType<uint8_t,  // mdr2Version
+@@ -1015,30 +1112,71 @@ ipmi::RspType<uint8_t,  // mdr2Version
              "Unknown agent id", phosphor::logging::entry("ID=%x", agentId));
          return ipmi::responseParmOutOfRange();
      }
@@ -1022,7 +1032,7 @@ index d3c862e..e2b08ad 100644
  
      return ipmi::responseSuccess(mdr2Version, session, dataLength, xferAddress,
                                   xferLength);
-@@ -1067,7 +1197,7 @@ ipmi::RspType<> mdr2UnlockData(uint16_t agentId, uint16_t lockHandle)
+@@ -1067,7 +1205,7 @@ ipmi::RspType<> mdr2UnlockData(uint16_t agentId, uint16_t lockHandle)
          return ipmi::responseParmOutOfRange();
      }
  
@@ -1031,7 +1041,7 @@ index d3c862e..e2b08ad 100644
  
      if ((idIndex < 0) || (idIndex >= maxDirEntries))
      {
-@@ -1076,7 +1206,7 @@ ipmi::RspType<> mdr2UnlockData(uint16_t agentId, uint16_t lockHandle)
+@@ -1076,7 +1214,7 @@ ipmi::RspType<> mdr2UnlockData(uint16_t agentId, uint16_t lockHandle)
          return ipmi::responseParmOutOfRange();
      }
  
@@ -1040,15 +1050,15 @@ index d3c862e..e2b08ad 100644
      {
          phosphor::logging::log<phosphor::logging::level::ERR>(
              "Unlock Data failed - cannot unlock idIndex");
-@@ -1099,6 +1229,7 @@ ipmi::RspType<uint8_t, uint16_t>
-                         uint32_t xferLength, uint16_t timeout)
+@@ -1098,6 +1236,7 @@ ipmi::RspType<uint8_t, uint16_t> cmd_mdr2_data_start(
+     uint32_t xferAddress, uint32_t xferLength, uint16_t timeout)
  {
      uint16_t session = 0;
 +    std::string service;
  
      if (dataLength > smbiosTableStorageSize)
      {
-@@ -1114,7 +1245,6 @@ ipmi::RspType<uint8_t, uint16_t>
+@@ -1113,7 +1252,6 @@ ipmi::RspType<uint8_t, uint16_t> cmd_mdr2_data_start(
      }
  
      std::shared_ptr<sdbusplus::asio::connection> bus = getSdBus();
@@ -1056,7 +1066,7 @@ index d3c862e..e2b08ad 100644
  
      if (mdrv2 == nullptr)
      {
-@@ -1129,16 +1259,67 @@ ipmi::RspType<uint8_t, uint16_t>
+@@ -1128,16 +1266,67 @@ ipmi::RspType<uint8_t, uint16_t> cmd_mdr2_data_start(
          return ipmi::responseParmOutOfRange();
      }
  
@@ -1130,7 +1140,7 @@ index d3c862e..e2b08ad 100644
      {
          try
          {
-@@ -1147,21 +1328,27 @@ ipmi::RspType<uint8_t, uint16_t>
+@@ -1146,21 +1335,27 @@ ipmi::RspType<uint8_t, uint16_t> cmd_mdr2_data_start(
          }
          catch (const std::system_error& e)
          {
@@ -1167,7 +1177,7 @@ index d3c862e..e2b08ad 100644
          }
      }
      else
-@@ -1198,7 +1385,7 @@ ipmi::RspType<> cmd_mdr2_data_done(uint16_t agentId, uint16_t lockHandle)
+@@ -1197,7 +1392,7 @@ ipmi::RspType<> cmd_mdr2_data_done(uint16_t agentId, uint16_t lockHandle)
          return ipmi::responseParmOutOfRange();
      }
  
@@ -1176,7 +1186,7 @@ index d3c862e..e2b08ad 100644
  
      if ((idIndex < 0) || (idIndex >= maxDirEntries))
      {
-@@ -1207,7 +1394,7 @@ ipmi::RspType<> cmd_mdr2_data_done(uint16_t agentId, uint16_t lockHandle)
+@@ -1206,7 +1401,7 @@ ipmi::RspType<> cmd_mdr2_data_done(uint16_t agentId, uint16_t lockHandle)
          return ipmi::responseParmOutOfRange();
      }
  
@@ -1185,7 +1195,7 @@ index d3c862e..e2b08ad 100644
      {
          phosphor::logging::log<phosphor::logging::level::ERR>(
              "Send data done failed - cannot unlock idIndex");
-@@ -1217,54 +1404,71 @@ ipmi::RspType<> cmd_mdr2_data_done(uint16_t agentId, uint16_t lockHandle)
+@@ -1216,54 +1411,71 @@ ipmi::RspType<> cmd_mdr2_data_done(uint16_t agentId, uint16_t lockHandle)
      mdrv2->area.reset(nullptr);
      MDRSMBIOSHeader mdr2Smbios;
      mdr2Smbios.mdrType = mdrTypeII;

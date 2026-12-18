@@ -13,7 +13,7 @@ EXTRA_OEMESON += " -Dredfish-allow-deprecated-power-thermal=disabled"
 EXTRA_OEMESON += " -Dinsecure-ignore-content-type=disabled"
 
 # Enable PFR support
-EXTRA_OEMESON += "${@bb.utils.contains('IMAGE_FSTYPES', 'intel-pfr', '-Dredfish-provisioning-feature=enabled', '', d)}"
+#EXTRA_OEMESON += "${@bb.utils.contains('IMAGE_FSTYPES', 'intel-pfr', '-Dredfish-provisioning-feature=enabled', '', d)}"
 
 #Enable Secure boot support
 EXTRA_OEMESON += "${@bb.utils.contains('IMAGE_FSTYPES', 'intel-secboot', '-Dredfish-provisioning-feature=enabled', '', d)}"
