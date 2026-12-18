@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arjun C R <arjuncr@ami.com>
+Date: Sun, 12 Oct 2026 00:00:00 +0000
+Subject: [PATCH] i3c_device: derive bus number from device directory name
+
+I3CDevice::init() derived the device's I3C bus number from its parent
+directory name via utils::extractBusNumber(), which splits on '-'. That
+matches the AST2600 "i3c-N" master-bus directory, but on the AST2700
+(aspeed-i3c-hci) the master bus is nested as "<addr>.i3cN" (e.g.
+"14c23000.i3c3"), which contains no '-'. extractBusNumber() therefore
+threw and every device failed with "Unexpected parent bus dir", so no
+I3C/I2C device objects were ever published and the service exposed only
+its root D-Bus object ("Only root object discovered").
+
+The device directory itself is named "<bus>-<pid>" (e.g. "3-4cdce11990b")
+on both SoCs, so take the bus number from the leading field of the device
+name. This restores the bus-number derivation that patch 0002 dropped on
+the incorrect assumption that extractBusNumber() already covered it.
+
+Upstream-Status: Pending [applied downstream for the intel-ast2700
+MACHINE only; upstream should derive the I3C bus number in a
+sysfs-layout-independent way]
+Signed-off-by: Arjun C R <arjuncr@ami.com>
+---
+diff --git a/device/i3c_device.cpp b/device/i3c_device.cpp
+index 226b527..471b8bf 100644
+--- a/device/i3c_device.cpp
++++ b/device/i3c_device.cpp
+@@ -52,16 +52,15 @@ void I3CDevice::init(boost::asio::yield_context yield)
+ 
+     lg2::info("Initializing I3C device at {PATH}", "PATH", devicePath.string());
+ 
+-    std::string parentBusDir = devicePath.parent_path().filename().string();
+-    std::string busNumberStr;
+-    try
++    // Derive the bus number from the "<bus>-<pid>" device dir name; the AST2700
++    // parent dir ("<addr>.i3cN") has no "-" to parse, unlike AST2600 "i3c-N".
++    std::string deviceName = devicePath.filename().string();
++    auto dashPos = deviceName.find('-');
++    if (dashPos == std::string::npos || dashPos == 0)
+     {
+-        busNumberStr = utils::extractBusNumber(parentBusDir);
+-    }
+-    catch (const std::invalid_argument&)
+-    {
+-        throw std::runtime_error("Unexpected parent bus dir: " + parentBusDir);
++        throw std::runtime_error("Unexpected device dir name: " + deviceName);
+     }
++    std::string busNumberStr = deviceName.substr(0, dashPos);
+ 
+     int busNumber = std::stoi(busNumberStr);
+     if (busNumber < 0 ||

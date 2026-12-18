@@ -1,17 +1,16 @@
-From c6020cb8a0abdff55f3ed40a55314b51bb564a54 Mon Sep 17 00:00:00 2001
-From: desmondwu <desmondwu@ami.com>
-Date: Mon, 17 Aug 2026 16:53:52 +0800
-Subject: [PATCH] i3c: hub: Revert code changes related to the i3c-hub
+From 230462b91bf5c53a244053bee5ab8059611ac949 Mon Sep 17 00:00:00 2001
+From: timlin1 <timlin@ami.com>
+Date: Wed, 28 Oct 2026 10:30:44 +0800
+Subject: [PATCH] 0015-i3c_hub_support_sdk_final.patch
 
-Signed-off-by: desmondwu <desmondwu@ami.com>
-Upstream-Status: Backport [ASPEED SDK v11.02 migration]
+Upstream-Status: Backport [ASPEED SDK v11.04 migration]
 ---
  drivers/i3c/Kconfig                |   26 +-
  drivers/i3c/device.c               |  170 +-
  drivers/i3c/i3c-hub.c              | 3019 ++++++++++--------------
  drivers/i3c/i3cdev.c               |  129 +-
  drivers/i3c/internals.h            |    4 +
- drivers/i3c/master.c               | 1042 +++------
+ drivers/i3c/master.c               | 1043 +++------
  drivers/i3c/master/dw-i3c-master.c | 3422 ++++++++++++++++------------
  drivers/i3c/mctp/i3c-target-mctp.c |  209 +-
  include/linux/i3c/device.h         |   22 +-
@@ -19,11 +18,11 @@ Upstream-Status: Backport [ASPEED SDK v11.02 migration]
  include/linux/i3c/mctp/i3c-mctp.h  |    2 +
  include/linux/i3c/target.h         |    2 +
  include/uapi/linux/i3c/i3c-mctp.h  |   48 +
- 13 files changed, 3774 insertions(+), 4338 deletions(-)
+ 13 files changed, 3774 insertions(+), 4339 deletions(-)
  create mode 100644 include/uapi/linux/i3c/i3c-mctp.h
 
 diff --git a/drivers/i3c/Kconfig b/drivers/i3c/Kconfig
-index 0f6478303d2e..b20f4e8a0561 100644
+index 2a9c81b7637a..9f06571544ef 100644
 --- a/drivers/i3c/Kconfig
 +++ b/drivers/i3c/Kconfig
 @@ -42,26 +42,14 @@ config I3C_MUX_IMX3102
@@ -58,8 +57,8 @@ index 0f6478303d2e..b20f4e8a0561 100644
 -	  Only enable for development/testing.
 +source "drivers/i3c/master/Kconfig"
  
- config I3C_HUB
- 	tristate "I3C HUB support"
+ config I3C_OCP_RECOVERY
+ 	tristate "OCP Secure Firmware Recovery I3C binding"
 diff --git a/drivers/i3c/device.c b/drivers/i3c/device.c
 index f204b3c4c155..4a7d37dad9fa 100644
 --- a/drivers/i3c/device.c
@@ -4255,7 +4254,7 @@ index d731c633ce38..7d6bbd334af5 100644
  				       struct i3c_priv_xfer *pending_read,
  				       struct i3c_priv_xfer *ibi_notify);
 diff --git a/drivers/i3c/master.c b/drivers/i3c/master.c
-index 3946c2792afc..d72808321975 100644
+index 15e87a2cbdd5..e0d90bb1b5b1 100644
 --- a/drivers/i3c/master.c
 +++ b/drivers/i3c/master.c
 @@ -14,18 +14,17 @@
@@ -5207,7 +5206,7 @@ index 3946c2792afc..d72808321975 100644
  
  		ret = device_register(&desc->dev->dev);
  		if (ret) {
-@@ -2030,28 +1882,24 @@ int i3c_master_do_daa(struct i3c_master_controller *master)
+@@ -2030,33 +1882,28 @@ int i3c_master_do_daa(struct i3c_master_controller *master)
  {
  	int ret = 0;
  
@@ -5222,17 +5221,22 @@ index 3946c2792afc..d72808321975 100644
 -		master->init_done = false;
 +	if (master->jdec_spd) {
  		ret = i3c_master_sethid_locked(master);
- 		ret = i3c_master_setaasa_locked(master);
+ 		if (!ret || ret == I3C_ERROR_M2)
+ 			ret = i3c_master_setaasa_locked(master);
 -		master->init_done = init_done;
  	} else {
  		ret = master->ops->do_daa(master);
  	}
  	i3c_bus_maintenance_unlock(&master->bus);
  
--	if (ret && ret != I3C_ERROR_M2)
+ 	if (ret && ret != I3C_ERROR_M2)
 -		return ret;
-+	if (ret)
 +		goto mutex_unlock;
+ 
+ 	/* M2 just means no active devices acked; the DAA itself succeeded. */
+-	if (ret == I3C_ERROR_M2)
+-		return 0;
++	ret = 0;
  
  	i3c_master_register_new_i3c_devs(master);
 +mutex_unlock:
@@ -5243,7 +5247,7 @@ index 3946c2792afc..d72808321975 100644
  }
  EXPORT_SYMBOL_GPL(i3c_master_do_daa);
  
-@@ -2128,6 +1976,7 @@ void i3c_master_dma_unmap_single(struct i3c_dma *dma_xfer)
+@@ -2133,6 +1980,7 @@ void i3c_master_dma_unmap_single(struct i3c_dma *dma_xfer)
  }
  EXPORT_SYMBOL_GPL(i3c_master_dma_unmap_single);
  
@@ -5251,7 +5255,7 @@ index 3946c2792afc..d72808321975 100644
  /**
   * i3c_master_set_info() - set master device information
   * @master: master used to send frames on the bus
-@@ -2215,75 +2064,6 @@ static void i3c_master_detach_free_devs(struct i3c_master_controller *master)
+@@ -2220,75 +2068,6 @@ static void i3c_master_detach_free_devs(struct i3c_master_controller *master)
  	}
  }
  
@@ -5327,7 +5331,7 @@ index 3946c2792afc..d72808321975 100644
  /**
   * i3c_master_bus_init() - initialize an I3C bus
   * @master: main master initializing the bus
-@@ -2322,7 +2102,7 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
+@@ -2327,7 +2106,7 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
  	struct i2c_dev_boardinfo *i2cboardinfo;
  	struct i3c_dev_boardinfo *i3cboardinfo;
  	struct i2c_dev_desc *i2cdev;
@@ -5336,7 +5340,7 @@ index 3946c2792afc..d72808321975 100644
  
  	/*
  	 * First attach all devices with static definitions provided by the
-@@ -2374,11 +2154,12 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
+@@ -2379,11 +2158,12 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
  		goto err_bus_cleanup;
  	}
  
@@ -5354,7 +5358,7 @@ index 3946c2792afc..d72808321975 100644
  
  	/*
  	 * Reset all dynamic address that may have been assigned before
-@@ -2388,27 +2169,6 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
+@@ -2393,27 +2173,6 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
  	if (ret && ret != I3C_ERROR_M2)
  		goto err_bus_cleanup;
  
@@ -5382,7 +5386,7 @@ index 3946c2792afc..d72808321975 100644
  	/*
  	 * Reserve init_dyn_addr first, and then try to pre-assign dynamic
  	 * address and retrieve device information if needed.
-@@ -2417,7 +2177,6 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
+@@ -2422,7 +2181,6 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
  	 * i3c_master_add_i3c_dev_locked().
  	 */
  	list_for_each_entry(i3cboardinfo, &master->boardinfo.i3c, node) {
@@ -5390,7 +5394,7 @@ index 3946c2792afc..d72808321975 100644
  		/*
  		 * We don't reserve a dynamic address for devices that
  		 * don't explicitly request one.
-@@ -2432,11 +2191,10 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
+@@ -2437,11 +2195,10 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
  			goto err_rstdaa;
  		}
  
@@ -5406,7 +5410,7 @@ index 3946c2792afc..d72808321975 100644
  
  		/*
  		 * Only try to create/attach devices that have a static
-@@ -2448,8 +2206,17 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
+@@ -2453,8 +2210,17 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
  
  		if (i3cboardinfo->static_addr)
  			i3c_master_early_i3c_dev_add(master, i3cboardinfo);
@@ -5424,7 +5428,7 @@ index 3946c2792afc..d72808321975 100644
  	ret = i3c_master_do_daa(master);
  	if (ret)
  		goto err_rstdaa;
-@@ -2547,10 +2314,8 @@ int i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master,
+@@ -2552,10 +2318,8 @@ int i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master,
  				  u8 addr)
  {
  	struct i3c_device_info info = { .dyn_addr = addr };
@@ -5436,7 +5440,7 @@ index 3946c2792afc..d72808321975 100644
  	int ret;
  
  	if (!master)
-@@ -2569,54 +2334,16 @@ int i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master,
+@@ -2574,54 +2338,16 @@ int i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master,
  		goto err_detach_dev;
  
  	i3c_master_attach_boardinfo(newdev);
@@ -5498,7 +5502,7 @@ index 3946c2792afc..d72808321975 100644
  	}
  
  	/*
-@@ -2629,55 +2356,35 @@ int i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master,
+@@ -2634,55 +2360,35 @@ int i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master,
  	 * - in any other case, keep the address automatically assigned by the
  	 *   master
  	 */
@@ -5563,7 +5567,7 @@ index 3946c2792afc..d72808321975 100644
  	}
  
  	return 0;
-@@ -2740,8 +2447,8 @@ of_i3c_master_add_i3c_boardinfo(struct i3c_master_controller *master,
+@@ -2745,8 +2451,8 @@ of_i3c_master_add_i3c_boardinfo(struct i3c_master_controller *master,
  	struct device *dev = &master->dev;
  	enum i3c_addr_slot_status addrstatus;
  	u32 init_dyn_addr = 0;
@@ -5574,7 +5578,7 @@ index 3946c2792afc..d72808321975 100644
  
  	boardinfo = devm_kzalloc(dev, sizeof(*boardinfo), GFP_KERNEL);
  	if (!boardinfo)
-@@ -2775,15 +2482,9 @@ of_i3c_master_add_i3c_boardinfo(struct i3c_master_controller *master,
+@@ -2780,15 +2486,9 @@ of_i3c_master_add_i3c_boardinfo(struct i3c_master_controller *master,
  	    I3C_PID_RND_LOWER_32BITS(boardinfo->pid))
  		return -EINVAL;
  
@@ -5592,7 +5596,7 @@ index 3946c2792afc..d72808321975 100644
  
  	boardinfo->init_dyn_addr = init_dyn_addr;
  	boardinfo->of_node = of_node_get(node);
-@@ -2798,7 +2499,7 @@ static int of_i3c_master_add_dev(struct i3c_master_controller *master,
+@@ -2803,7 +2503,7 @@ static int of_i3c_master_add_dev(struct i3c_master_controller *master,
  	u32 reg[3];
  	int ret;
  
@@ -5601,7 +5605,7 @@ index 3946c2792afc..d72808321975 100644
  		return -EINVAL;
  
  	ret = of_property_read_u32_array(node, "reg", reg, ARRAY_SIZE(reg));
-@@ -2824,32 +2525,27 @@ static int of_populate_i3c_bus(struct i3c_master_controller *master)
+@@ -2829,32 +2529,27 @@ static int of_populate_i3c_bus(struct i3c_master_controller *master)
  	struct device_node *node;
  	int ret, i;
  	u32 val;
@@ -5645,7 +5649,7 @@ index 3946c2792afc..d72808321975 100644
  		}
  	}
  
-@@ -2881,6 +2577,7 @@ static int i3c_master_i2c_adapter_xfer(struct i2c_adapter *adap,
+@@ -2886,6 +2581,7 @@ static int i3c_master_i2c_adapter_xfer(struct i2c_adapter *adap,
  	if (!master->ops->i2c_xfers)
  		return -EOPNOTSUPP;
  
@@ -5653,7 +5657,7 @@ index 3946c2792afc..d72808321975 100644
  	/* Doing transfers to different devices is not supported. */
  	addr = xfers[0].addr;
  	for (i = 1; i < nxfers; i++) {
-@@ -2908,9 +2605,11 @@ static u8 i3c_master_i2c_get_lvr(struct i2c_client *client)
+@@ -2913,9 +2609,11 @@ static u8 i3c_master_i2c_get_lvr(struct i2c_client *client)
  {
  	/* Fall back to no spike filters and FM bus mode. */
  	u8 lvr = I3C_LVR_I2C_INDEX(2) | I3C_LVR_I2C_FM_MODE;
@@ -5666,7 +5670,7 @@ index 3946c2792afc..d72808321975 100644
  		lvr = reg[2];
  
  	return lvr;
-@@ -3006,8 +2705,6 @@ static int i3c_i2c_notifier_call(struct notifier_block *nb, unsigned long action
+@@ -3011,8 +2709,6 @@ static int i3c_i2c_notifier_call(struct notifier_block *nb, unsigned long action
  	case BUS_NOTIFY_DEL_DEVICE:
  		ret = i3c_master_i2c_detach(adap, client);
  		break;
@@ -5675,7 +5679,7 @@ index 3946c2792afc..d72808321975 100644
  	}
  	i3c_bus_maintenance_unlock(&master->bus);
  
-@@ -3028,7 +2725,8 @@ static int i3c_master_i2c_adapter_init(struct i3c_master_controller *master)
+@@ -3033,7 +2729,8 @@ static int i3c_master_i2c_adapter_init(struct i3c_master_controller *master)
  	adap->dev.parent = master->dev.parent;
  	adap->owner = master->dev.parent->driver->owner;
  	adap->algo = &i3c_master_i2c_algo;
@@ -5685,7 +5689,7 @@ index 3946c2792afc..d72808321975 100644
  	adap->timeout = HZ;
  	adap->retries = 3;
  
-@@ -3080,8 +2778,8 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
+@@ -3085,8 +2782,8 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
  		if (!ret)
  			i3c_device_free_ibi(i3cdev->dev);
  		else
@@ -5696,7 +5700,7 @@ index 3946c2792afc..d72808321975 100644
  
  		i3cdev->dev->desc = NULL;
  		if (device_is_registered(&i3cdev->dev->dev))
-@@ -3102,9 +2800,6 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
+@@ -3107,9 +2804,6 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
   */
  void i3c_master_queue_ibi(struct i3c_dev_desc *dev, struct i3c_ibi_slot *slot)
  {
@@ -5706,7 +5710,7 @@ index 3946c2792afc..d72808321975 100644
  	atomic_inc(&dev->ibi->pending_ibis);
  	queue_work(dev->ibi->wq, &slot->work);
  }
-@@ -3313,7 +3008,7 @@ static int i3c_master_check_ops(const struct i3c_master_controller_ops *ops)
+@@ -3318,7 +3012,7 @@ static int i3c_master_check_ops(const struct i3c_master_controller_ops *ops)
   *	    controller)
   * @ops: the master controller operations
   * @secondary: true if you are registering a secondary master. Will return
@@ -5715,7 +5719,7 @@ index 3946c2792afc..d72808321975 100644
   *	       supported
   *
   * This function takes care of everything for you:
-@@ -3332,10 +3027,10 @@ int i3c_master_register(struct i3c_master_controller *master,
+@@ -3337,10 +3031,10 @@ int i3c_master_register(struct i3c_master_controller *master,
  			const struct i3c_master_controller_ops *ops,
  			bool secondary)
  {
@@ -5728,7 +5732,7 @@ index 3946c2792afc..d72808321975 100644
  	int ret;
  
  	/* We do not support secondary masters yet. */
-@@ -3358,15 +3053,13 @@ int i3c_master_register(struct i3c_master_controller *master,
+@@ -3363,15 +3057,13 @@ int i3c_master_register(struct i3c_master_controller *master,
  
  	device_initialize(&master->dev);
  
@@ -5749,7 +5753,7 @@ index 3946c2792afc..d72808321975 100644
  
  	ret = of_populate_i3c_bus(master);
  	if (ret)
-@@ -3392,19 +3085,13 @@ int i3c_master_register(struct i3c_master_controller *master,
+@@ -3397,19 +3089,13 @@ int i3c_master_register(struct i3c_master_controller *master,
  		}
  
  		if (i2cbi->lvr & I3C_LVR_I2C_FM_MODE)
@@ -5770,7 +5774,7 @@ index 3946c2792afc..d72808321975 100644
  	ret = i3c_master_bus_init(master);
  	if (ret)
  		goto err_put_dev;
-@@ -3421,12 +3108,9 @@ int i3c_master_register(struct i3c_master_controller *master,
+@@ -3426,12 +3112,9 @@ int i3c_master_register(struct i3c_master_controller *master,
  	if (ret)
  		goto err_del_dev;
  
@@ -5785,7 +5789,7 @@ index 3946c2792afc..d72808321975 100644
  	/*
  	 * We're done initializing the bus and the controller, we can now
  	 * register I3C devices discovered during the initial DAA.
-@@ -3454,16 +3138,21 @@ EXPORT_SYMBOL_GPL(i3c_master_register);
+@@ -3459,16 +3142,21 @@ EXPORT_SYMBOL_GPL(i3c_master_register);
   * @master: master used to send frames on the bus
   *
   * Basically undo everything done in i3c_master_register().
@@ -5810,7 +5814,7 @@ index 3946c2792afc..d72808321975 100644
  }
  EXPORT_SYMBOL_GPL(i3c_master_unregister);
  
-@@ -3480,11 +3169,10 @@ static void i3c_target_bus_cleanup(struct i3c_master_controller *master)
+@@ -3485,11 +3173,10 @@ static void i3c_target_bus_cleanup(struct i3c_master_controller *master)
  
  static void i3c_targetdev_release(struct device *dev)
  {
@@ -5824,7 +5828,7 @@ index 3946c2792afc..d72808321975 100644
  	mutex_unlock(&i3c_core_lock);
  
  	of_node_put(dev->of_node);
-@@ -3523,7 +3211,7 @@ i3c_target_register_new_i3c_dev(struct i3c_master_controller *master, struct i3c
+@@ -3528,7 +3215,7 @@ i3c_target_register_new_i3c_dev(struct i3c_master_controller *master, struct i3c
  	desc->dev->dev.release = i3c_target_device_release;
  	desc->info = info;
  	desc->common.master = master;
@@ -5833,7 +5837,7 @@ index 3946c2792afc..d72808321975 100644
  
  	ret = device_register(&desc->dev->dev);
  	if (ret)
-@@ -3545,7 +3233,7 @@ static void i3c_target_unregister_i3c_dev(struct i3c_master_controller *master)
+@@ -3550,7 +3237,7 @@ static void i3c_target_unregister_i3c_dev(struct i3c_master_controller *master)
  static void i3c_target_read_device_info(struct device_node *np, struct i3c_device_info *info)
  {
  	u64 pid;
@@ -5842,7 +5846,7 @@ index 3946c2792afc..d72808321975 100644
  	int ret;
  
  	ret = of_property_read_u64(np, "pid", &pid);
-@@ -3554,17 +3242,11 @@ static void i3c_target_read_device_info(struct device_node *np, struct i3c_devic
+@@ -3559,17 +3246,11 @@ static void i3c_target_read_device_info(struct device_node *np, struct i3c_devic
  	else
  		info->pid = pid;
  
@@ -5862,7 +5866,7 @@ index 3946c2792afc..d72808321975 100644
  }
  
  static int i3c_target_check_ops(const struct i3c_target_ops *ops)
-@@ -3575,40 +3257,6 @@ static int i3c_target_check_ops(const struct i3c_target_ops *ops)
+@@ -3580,40 +3261,6 @@ static int i3c_target_check_ops(const struct i3c_target_ops *ops)
  	return 0;
  }
  
@@ -5903,7 +5907,7 @@ index 3946c2792afc..d72808321975 100644
  int i3c_target_register(struct i3c_master_controller *master, struct device *parent,
  			const struct i3c_target_ops *ops)
  {
-@@ -3623,27 +3271,20 @@ int i3c_target_register(struct i3c_master_controller *master, struct device *par
+@@ -3628,27 +3275,20 @@ int i3c_target_register(struct i3c_master_controller *master, struct device *par
  	master->dev.parent = parent;
  	master->dev.of_node = of_node_get(parent->of_node);
  	master->dev.bus = &i3c_bus_type;
@@ -5938,7 +5942,7 @@ index 3946c2792afc..d72808321975 100644
  
  	ret = device_add(&master->dev);
  	if (ret)
-@@ -3651,6 +3292,10 @@ int i3c_target_register(struct i3c_master_controller *master, struct device *par
+@@ -3656,6 +3296,10 @@ int i3c_target_register(struct i3c_master_controller *master, struct device *par
  
  	i3c_target_read_device_info(master->dev.of_node, &info);
  
@@ -5949,7 +5953,7 @@ index 3946c2792afc..d72808321975 100644
  	i3c_target_register_new_i3c_dev(master, info);
  
  	ret = i3c_target_bus_init(master);
-@@ -3719,73 +3364,28 @@ int i3c_unregister(struct i3c_master_controller *master)
+@@ -3724,73 +3368,28 @@ int i3c_unregister(struct i3c_master_controller *master)
  }
  EXPORT_SYMBOL_GPL(i3c_unregister);
  
@@ -6038,7 +6042,7 @@ index 3946c2792afc..d72808321975 100644
  }
  
  int i3c_dev_do_priv_xfers_locked(struct i3c_dev_desc *dev,
-@@ -3858,7 +3458,8 @@ int i3c_dev_pending_read_notify_locked(struct i3c_dev_desc *dev,
+@@ -3863,7 +3462,8 @@ int i3c_dev_pending_read_notify_locked(struct i3c_dev_desc *dev,
  						       ibi_notify);
  }
  
@@ -6048,7 +6052,7 @@ index 3946c2792afc..d72808321975 100644
  {
  	struct i3c_master_controller *master;
  
-@@ -3872,10 +3473,10 @@ int i3c_dev_is_ibi_enabled_locked(struct i3c_dev_desc *dev)
+@@ -3877,10 +3477,10 @@ int i3c_dev_is_ibi_enabled_locked(struct i3c_dev_desc *dev)
  	if (!master->target)
  		return -EINVAL;
  
@@ -6061,7 +6065,7 @@ index 3946c2792afc..d72808321975 100644
  }
  
  int i3c_dev_disable_ibi_locked(struct i3c_dev_desc *dev)
-@@ -3975,6 +3576,33 @@ void i3c_dev_free_ibi_locked(struct i3c_dev_desc *dev)
+@@ -3980,6 +3580,33 @@ void i3c_dev_free_ibi_locked(struct i3c_dev_desc *dev)
  	dev->ibi = NULL;
  }
  
@@ -6095,7 +6099,7 @@ index 3946c2792afc..d72808321975 100644
  int i3c_for_each_dev(void *data, int (*fn)(struct device *, void *))
  {
  	int res;
-@@ -4003,21 +3631,21 @@ int i3c_dev_control_pec(struct i3c_dev_desc *dev, bool pec)
+@@ -4008,21 +3635,21 @@ int i3c_dev_control_pec(struct i3c_dev_desc *dev, bool pec)
  	 * 2. Device doesn't support PEC.
  	 *    Then we really can't use PEC - and should error-out.
  	 */
@@ -10989,7 +10993,7 @@ index c75b1c12b12a..4c328c062b1c 100644
  	ida_free(&i3c_target_mctp_ida, priv->id);
  }
 diff --git a/include/linux/i3c/device.h b/include/linux/i3c/device.h
-index c4845b02acf3..a0f316d76afd 100644
+index ff009143938a..c4e1fc80002a 100644
 --- a/include/linux/i3c/device.h
 +++ b/include/linux/i3c/device.h
 @@ -56,6 +56,7 @@ enum i3c_hdr_mode {
@@ -11008,7 +11012,7 @@ index c4845b02acf3..a0f316d76afd 100644
  	int ndatawords;
  	union {
  		void *in;
-@@ -221,17 +223,13 @@ struct i3c_driver {
+@@ -223,17 +225,13 @@ struct i3c_driver {
  	bool target;
  };
  
@@ -11031,7 +11035,7 @@ index c4845b02acf3..a0f316d76afd 100644
  
  const struct i3c_device_id *
  i3c_device_match_id(struct i3c_device *i3cdev,
-@@ -350,12 +348,14 @@ int i3c_device_send_hdr_cmds(struct i3c_device *dev, struct i3c_hdr_cmd *cmds,
+@@ -352,12 +350,14 @@ int i3c_device_send_hdr_cmds(struct i3c_device *dev, struct i3c_hdr_cmd *cmds,
  
  int i3c_device_generate_ibi(struct i3c_device *dev, const u8 *data, int len);
  
@@ -11047,7 +11051,7 @@ index c4845b02acf3..a0f316d76afd 100644
  struct i3c_ibi_payload {
  	unsigned int len;
  	const void *data;
-@@ -415,6 +415,8 @@ int i3c_target_read_register(struct i3c_device *dev, const struct i3c_target_rea
+@@ -417,6 +417,8 @@ int i3c_target_read_register(struct i3c_device *dev, const struct i3c_target_rea
  
  int i3c_device_control_pec(struct i3c_device *dev, bool pec);
  
@@ -11208,5 +11212,5 @@ index 000000000000..59870c876f56
 +
 +#endif /* _UAPI_LINUX_I3C_MCTP_H */
 -- 
-2.34.1
+2.43.0
 

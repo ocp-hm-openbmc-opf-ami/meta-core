@@ -1,0 +1,131 @@
+From cb774f9af20fbdad36b5644a5327f740f32d4d50 Mon Sep 17 00:00:00 2001
+From: arjuncr <arjuncr@ami.com>
+Date: Thu, 13 Aug 2026 14:10:27 -0400
+Subject: [PATCH] intel sync: cwf support
+
+Upstream-Status: Inappropriate [AMI specific change]
+
+---
+ drivers/hwmon/peci-cputemp.c          | 2 ++
+ drivers/hwmon/peci-dimmtemp.c         | 9 +++++++--
+ drivers/hwmon/peci-platformpower.c    | 1 +
+ drivers/mfd/intel-peci-client.c       | 6 ++++++
+ include/linux/mfd/intel-peci-client.h | 5 +++++
+ 5 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/hwmon/peci-cputemp.c b/drivers/hwmon/peci-cputemp.c
+index 23c6a639f4f9..bc2506b4b8c7 100644
+--- a/drivers/hwmon/peci-cputemp.c
++++ b/drivers/hwmon/peci-cputemp.c
+@@ -108,6 +108,7 @@ static int get_bios_reset_cfg(struct peci_cputemp *priv)
+ 	case INTEL_FAM6_GRANITERAPIDS:
+ 	case INTEL_FAM6_GRANITERAPIDSD:
+ 	case INTEL_FAM6_SIERRAFOREST:
++	case INTEL_FAM6_CLEARWATERFOREST:
+ 		re_msg.addr = priv->mgr->client->addr;
+ 		re_msg.msg_type = PECI_ENDPTCFG_TYPE_LOCAL_PCI;
+ 		re_msg.params.pci_cfg.seg = 0;
+@@ -431,6 +432,7 @@ static int check_resolved_cores(struct peci_cputemp *priv)
+ 	case INTEL_FAM6_GRANITERAPIDS:
+ 	case INTEL_FAM6_GRANITERAPIDSD:
+ 	case INTEL_FAM6_SIERRAFOREST:
++	case INTEL_FAM6_CLEARWATERFOREST:
+ 		dev_dbg(priv->dev,
+ 			"resolved cores scan is not supported on model 0x%x\n",
+ 			priv->gen_info->model);
+diff --git a/drivers/hwmon/peci-dimmtemp.c b/drivers/hwmon/peci-dimmtemp.c
+index 331646878998..dc436ab5ae13 100644
+--- a/drivers/hwmon/peci-dimmtemp.c
++++ b/drivers/hwmon/peci-dimmtemp.c
+@@ -53,6 +53,7 @@ static const u8 support_model[] = {
+ 	INTEL_FAM6_SIERRAFOREST,
+ 	INTEL_FAM6_RAPTORLAKE_S,
+ 	INTEL_FAM6_ALDERLAKE_S,
++	INTEL_FAM6_CLEARWATERFOREST,
+ };
+ 
+ static inline int read_ddr_dimm_temp_config(struct peci_dimmtemp *priv,
+@@ -149,6 +150,7 @@ static int get_dimm_temp(struct peci_dimmtemp *priv, int dimm_no)
+ 	case INTEL_FAM6_GRANITERAPIDS:
+ 	case INTEL_FAM6_GRANITERAPIDSD:
+ 	case INTEL_FAM6_SIERRAFOREST:
++	case INTEL_FAM6_CLEARWATERFOREST:
+ 		re_msg.addr = priv->mgr->client->addr;
+ 		re_msg.rx_len = 4;
+ 		re_msg.msg_type = PECI_ENDPTCFG_TYPE_LOCAL_PCI;
+@@ -523,6 +525,7 @@ static int check_populated_dimms(struct peci_dimmtemp *priv)
+ 	case INTEL_FAM6_GRANITERAPIDS:
+ 	case INTEL_FAM6_GRANITERAPIDSD:
+ 	case INTEL_FAM6_SIERRAFOREST:
++	case INTEL_FAM6_CLEARWATERFOREST:
+ 		empty_data_wa = 0xFF;
+ 		break;
+ 	}
+@@ -584,8 +587,10 @@ static int create_dimm_temp_label(struct peci_dimmtemp *priv, int chan)
+ 	    priv->mgr->gen_info->model == INTEL_FAM6_ALDERLAKE_S) {
+ 		snprintf(priv->dimmtemp_label[chan], PECI_HWMON_LABEL_STR_LEN, "DIMM");
+ 	}
+-	else if (priv->mgr->gen_info->model == INTEL_FAM6_GRANITERAPIDS ||priv->mgr->gen_info->model == INTEL_FAM6_GRANITERAPIDSD ||
+-			priv->mgr->gen_info->model == INTEL_FAM6_SIERRAFOREST)
++	else if (priv->mgr->gen_info->model == INTEL_FAM6_GRANITERAPIDS ||
++	         priv->mgr->gen_info->model == INTEL_FAM6_GRANITERAPIDSD ||
++	         priv->mgr->gen_info->model == INTEL_FAM6_SIERRAFOREST ||
++	         priv->mgr->gen_info->model == INTEL_FAM6_CLEARWATERFOREST)
+ 	{
+ 	   /*This will create two identical dimmtemp labels but they
+ 		 * will have the same input values since pcode reads at the
+diff --git a/drivers/hwmon/peci-platformpower.c b/drivers/hwmon/peci-platformpower.c
+index c42fa82543ec..ceca28c0979c 100644
+--- a/drivers/hwmon/peci-platformpower.c
++++ b/drivers/hwmon/peci-platformpower.c
+@@ -146,6 +146,7 @@ static const u8 peci_platformpower_models[] = {
+ 	INTEL_FAM6_GRANITERAPIDS,
+ 	INTEL_FAM6_GRANITERAPIDSD,
+ 	INTEL_FAM6_SIERRAFOREST,
++	INTEL_FAM6_CLEARWATERFOREST,
+ };
+ 
+ static const u8 peci_extended_energy_support_models[] = {
+diff --git a/drivers/mfd/intel-peci-client.c b/drivers/mfd/intel-peci-client.c
+index 4247c949d5bb..bc3de9c773dc 100644
+--- a/drivers/mfd/intel-peci-client.c
++++ b/drivers/mfd/intel-peci-client.c
+@@ -105,6 +105,12 @@ static const struct cpu_gen_info cpu_gen_info_table[] = {
+ 		.core_mask_bits = CORE_MASK_BITS_ON_SRF,
+ 		.chan_rank_max  = CHAN_RANK_MAX_ON_SRF,
+ 		.dimm_idx_max   = DIMM_IDX_MAX_ON_SRF },
++	{ /* Clear Water Forest */
++		.family         = INTEL_FAM6,
++		.model          = INTEL_FAM6_CLEARWATERFOREST,
++		.core_mask_bits = CORE_MASK_BITS_ON_CWF,
++		.chan_rank_max  = CHAN_RANK_MAX_ON_CWF,
++		.dimm_idx_max   = DIMM_IDX_MAX_ON_CWF },
+ };
+ 
+ static int peci_client_get_cpu_gen_info(struct peci_client_manager *priv)
+diff --git a/include/linux/mfd/intel-peci-client.h b/include/linux/mfd/intel-peci-client.h
+index 6113c91faa4e..ec588640fa4f 100644
+--- a/include/linux/mfd/intel-peci-client.h
++++ b/include/linux/mfd/intel-peci-client.h
+@@ -28,6 +28,7 @@
+ #define INTEL_FAM6_GRANITERAPIDSD	0xAE
+ #define INTEL_FAM6_ALDERLAKE_S		0x97
+ #define INTEL_FAM6_SIERRAFOREST		0xAF
++#define INTEL_FAM6_CLEARWATERFOREST	0xDD
+ #endif
+ 
+ #define INTEL_FAM6             6 /* P6 (Pentium Pro and later) */
+@@ -80,6 +81,10 @@
+ #define CHAN_RANK_MAX_ON_SRF   12 /* Max number of channel ranks on Sierra Forest */
+ #define DIMM_IDX_MAX_ON_SRF    2  /* Max DIMM index per channel on Sierra Forest */
+ 
++#define CORE_MASK_BITS_ON_CWF  0  /* core temp not currently supported on CWF */
++#define CHAN_RANK_MAX_ON_CWF   12 /* Max number of channel ranks on Clear Water Forest */
++#define DIMM_IDX_MAX_ON_CWF    2  /* Max DIMM index per channel on Clear Water Forest */
++
+ #define CORE_MASK_BITS_ON_ADLS  64
+ #define CHAN_RANK_MAX_ON_ADLS   8  /* Max number of channel ranks on Alderlake */
+ #define DIMM_IDX_MAX_ON_ADLS    2  /* Max DIMM index per channel on Alderlake */
+-- 
+2.34.1
+

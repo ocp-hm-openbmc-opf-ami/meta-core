@@ -27,6 +27,70 @@ PFR_SCRIPT_DIR = "${STAGING_DIR_NATIVE}${bindir}"
 # PFR image config directory
 PFR_CFG_DIR = "${STAGING_DIR_NATIVE}${datadir}/pfrconfig"
 
+# PFR manifests actually used for signing. With a dynamic flash layout YAML
+# that sets 'pfr_manifest_sync: true' they are copies of PFR_CFG_DIR's whose
+# flash geometry follows the YAML.
+PFR_MANIFEST_DIR = "${@'${WORKDIR}/pfr-manifest' if d.getVar('FLASH_LAYOUT_PFR_MANIFEST_SYNC') else '${PFR_CFG_DIR}'}"
+
+# Rewrites a PFR manifest's region offsets/sizes and platform-conf PFM /
+# recovery offsets from the YAML. Regions match a partition's pfr_name
+# (default: its name); unmatched regions (e.g. 'reserved-active' holes) keep
+# their static geometry but must not overlap any YAML partition.
+def pfr_manifest_sync_layout(d, manifest, label):
+    layout_path = flash_layout_find(d)[1]
+    device = flash_layout_validate(d, layout_path, flash_layout_load(d, layout_path))[0]
+    by_name = {p['pfr_name']: p for p in device['partitions']}
+    ranges = [(p['offset_kb'] * 1024, (p['offset_kb'] + p['size_kb']) * 1024, p['name'])
+              for p in device['partitions']]
+
+    for region in manifest['image-parts']:
+        part = by_name.get(region['name'])
+        if part:
+            region['offset'] = '0x%x' % (part['offset_kb'] * 1024)
+            region['size'] = '0x%x' % (part['size_kb'] * 1024)
+            continue
+        start = int(region['offset'], 16)
+        end = start + int(region['size'], 16)
+        for p_start, p_end, p_name in ranges:
+            if start < p_end and p_start < end:
+                bb.fatal("dynamic-flash-layout: %s region '%s' (0x%x-0x%x) has no YAML partition (pfr_name) and overlaps '%s' (0x%x-0x%x) in '%s'" %
+                         (label, region['name'], start, end, p_name, p_start, p_end, layout_path))
+
+    regions = sorted(manifest['image-parts'], key=lambda r: int(r['offset'], 16))
+    for prev, cur in zip(regions, regions[1:]):
+        if int(prev['offset'], 16) + int(prev['size'], 16) > int(cur['offset'], 16):
+            bb.fatal("dynamic-flash-layout: %s regions '%s' and '%s' overlap after syncing with '%s'" %
+                     (label, prev['name'], cur['name'], layout_path))
+    manifest['image-parts'] = regions
+
+    platform_conf = manifest.get('platform-conf')
+    if platform_conf:
+        offsets = {r['name']: int(r['offset'], 16) for r in regions}
+        for region, offset_key, page_key in (('pfm', 'pfm-offset', 'pfm-offset-page'),
+                                             ('rc-image', 'rc-image-offset', 'rc-image-page')):
+            if region in offsets:
+                platform_conf[offset_key] = '0x%08x' % offsets[region]
+                platform_conf[page_key] = str(offsets[region] // 1024)
+
+python pfr_manifest_sync() {
+    import glob
+    import json
+
+    src = d.getVar('PFR_CFG_DIR')
+    dst = d.getVar('PFR_MANIFEST_DIR')
+    if dst == src:
+        return
+    bb.utils.remove(dst, recurse=True)
+    bb.utils.mkdirhier(dst)
+    for path in sorted(glob.glob(os.path.join(src, 'pfr_manifest*.json'))):
+        with open(path) as f:
+            manifest = json.load(f)
+        pfr_manifest_sync_layout(d, manifest, os.path.basename(path))
+        with open(os.path.join(dst, os.path.basename(path)), 'w') as f:
+            json.dump(manifest, f, indent=4)
+        bb.plain("dynamic-flash-layout: %s synced to the flash layout YAML" % os.path.basename(path))
+}
+
 # Refer flash map in manifest.json for the addresses offset
 PFM_OFFSET = "0x80000"
 
@@ -43,8 +107,7 @@ RC_IMAGE_PAGE = "${@bb.utils.contains('PFR_CONFIG', 'pfr-256', '75776', '43008',
 
 def get_offsets(d):
     import json
-    pfr_cfg_dir = d.getVar('PFR_CFG_DIR')
-    with open('%s/pfr_manifest.json' % (pfr_cfg_dir), 'r') as fd:
+    with open('%s/pfr_manifest.json' % (d.getVar('PFR_MANIFEST_DIR')), 'r') as fd:
         manifest = {}
         manifest = json.load(fd)
     platform_conf = manifest.get('platform-conf')
@@ -69,7 +132,7 @@ do_image_pfr_internal () {
 	local SIGN_UTILITY=${PFR_SCRIPT_DIR}/intel-pfr-signing-utility
 
     # python script that does creating PFM & BMC unsigned, compressed image (from BMC 128MB/256MB raw binary file).
-    ${PFR_SCRIPT_DIR}/pfr_image.py -m ${PFR_CFG_DIR}/${manifest_json} -i ${DEPLOY_DIR_IMAGE}/image-mtd -n ${build_version} -b ${build_number} \
+    ${PFR_SCRIPT_DIR}/pfr_image.py -m ${PFR_MANIFEST_DIR}/${manifest_json} -i ${DEPLOY_DIR_IMAGE}/image-mtd -n ${build_version} -b ${build_number} \
         -h ${build_hash} -s ${SHA} -o ${output_bin}
 
     # sign the PFM region
@@ -115,7 +178,7 @@ do_image_pfr_internal () {
     ln -sf bmc_signed_cap${bld_suffix}-${DATETIME}.bin ${PFR_IMAGES_DIR}/OBMC${bld_suffix}-${@ do_get_version(d)}-pfr-oob.bin
 
     # Copy the PFR manifest to pfr_images directory
-    cp ${PFR_CFG_DIR}/pfr_manifest${bld_suffix}.json ${PFR_IMAGES_DIR}/pfr_manifest${bld_suffix}-${DATETIME}.json
+    cp ${PFR_MANIFEST_DIR}/pfr_manifest${bld_suffix}.json ${PFR_IMAGES_DIR}/pfr_manifest${bld_suffix}-${DATETIME}.json
     ln -sf pfr_manifest${bld_suffix}-${DATETIME}.json  ${PFR_IMAGES_DIR}/pfr_manifest${bld_suffix}.json
 }
 
@@ -123,6 +186,8 @@ do_image_pfr_internal () {
 # Enable it explicitely so that image signing can be performed using external
 # signing server
 do_image_pfr[network] = "1"
+do_image_pfr[prefuncs] += "pfr_manifest_sync"
+do_image_pfr[file-checksums] += "${@flash_layout_file_checksums(d)}"
 do_image_pfr () {
     # PFR image, additional build components information suffix.
     local bld_suffix=""
